@@ -1,0 +1,6 @@
+[platformio]
+default_envs = lolin_s2_mini_klipper
+
+[env:lolin_s2_mini_klipper]
+extends = env:lolin_s2_mini
+custom_usermods = usermod_v2_klipper_status
