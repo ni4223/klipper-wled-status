@@ -54,8 +54,9 @@ private:
   int totalLayer = 0;
   int curLayer = 0;
   bool heating = false;
-  bool manualHeat = false;
-  uint8_t heaterCount = 0;   // heaters checked in the last poll (shown in /json/info)   // Heating came from a preheat with no print running
+  bool manualHeat = false;   // Heating came from a preheat with no print running
+  bool pauseIssue = false;   // paused because of a problem (clog, runout, error), not by you
+  uint8_t heaterCount = 0;   // heaters checked in the last poll (shown in /json/info)
   unsigned long lastOk = 0;
   unsigned long idleStartedAt = 0;
   unsigned long completeStartedAt = 0;
@@ -165,10 +166,12 @@ private:
   void drawPaused() {
     fillSegBri(segMiddle, 0, 0, 0, 1.0f, 255);   // white LED only
     float p = constrain(getLayerProgress(), 0.0f, 1.0f);
-    // Paused colors: done = green, not done = blue at full brightness, filled per LED like printing
-    uint8_t db = 255;
-    fillRun(segLeft,  LEFT_REV,  p, 0,255,0, 0.0f, true, 0,0,db);
-    fillRun(segRight, RIGHT_REV, p, 0,255,0, 0.0f, true, 0,0,db);
+    // Paused colors: done = green, not done = full blue when you paused it, full red
+    // when the printer paused itself because of a problem (see consoleShowsIssue).
+    uint8_t ur = pauseIssue ? 255 : 0;
+    uint8_t ub = pauseIssue ? 0 : 255;
+    fillRun(segLeft,  LEFT_REV,  p, 0,255,0, 0.0f, true, ur,0,ub);
+    fillRun(segRight, RIGHT_REV, p, 0,255,0, 0.0f, true, ur,0,ub);
   }
 
   void drawError() {
@@ -208,6 +211,7 @@ private:
     float progress = 0.0f;
     bool heating = false;
     uint8_t heaters = 0;   // how many heaters were checked (for /json/info)
+    bool pauseIssue = false;
   };
   SemaphoreHandle_t pollLock = nullptr;  // guards printerIp/printerPort/apiKey + pollResult/pollReady
   TaskHandle_t pollTask = nullptr;
@@ -244,6 +248,63 @@ private:
     if (!names.empty() && args != heaterArgs) { heaterNames = names; heaterArgs = args; }
   }
 
+  // ---- Why did it pause? ---------------------------------------------------
+  // Klipper doesn't say. When the printer pauses itself (clog, filament runout,
+  // a macro error) it writes an error line ("!! ...") or a runout message to the
+  // console. While paused, the poll task reads the last 30 console lines and looks
+  // for one from 15 s before the pause on. Found = issue pause: red instead of blue.
+  // Poll task only, so no lock needed.
+  bool taskHadAnswer = false;   // at least one answer since boot
+  bool taskPaused = false;
+  uint32_t pauseSince = 0;      // printer clock: look at console lines from here on
+  bool issueFound = false;
+
+  // HTTP Date header ("Thu, 10 Dec 2026 09:05:07 GMT") -> seconds since 1970, 0 if unreadable
+  static uint32_t parseHttpDate(const String& s) {
+    char mon[4] = {0};
+    int d, y, hh, mm, ss;
+    if (sscanf(s.c_str(), "%*3s, %d %3s %d %d:%d:%d", &d, mon, &y, &hh, &mm, &ss) != 6) return 0;
+    static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    const char* p = strstr(months, mon);
+    if (!p || (p - months) % 3 || y < 1970) return 0;
+    int m = (p - months) / 3 + 1;
+    y -= m <= 2;                                    // days since 1970 (days_from_civil)
+    int era = y / 400;
+    unsigned yoe = y - era * 400;
+    unsigned doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1;
+    unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    int64_t days = (int64_t)era * 146097 + doe - 719468;
+    return (uint32_t)(days * 86400 + hh * 3600 + mm * 60 + ss);
+  }
+
+  // Poll task: true if a console line at or after `since` (printer clock, 0 = any)
+  // is an error ("!! ...") or mentions a runout.
+  bool consoleShowsIssue(const String& ip, uint16_t port, const String& key, uint32_t since) {
+    HTTPClient http;
+    if (!http.begin("http://"+ip+":"+String(port)+"/server/gcode_store?count=30")) return false;
+    if (!key.isEmpty()) http.addHeader("X-Api-Key", key);
+    http.setTimeout(2000);
+    bool found = false;
+    if (http.GET() == 200) {
+      StaticJsonDocument<128> filter;   // keep only these fields of each line
+      filter["result"]["gcode_store"][0]["message"] = true;
+      filter["result"]["gcode_store"][0]["time"] = true;
+      filter["result"]["gcode_store"][0]["type"] = true;
+      DynamicJsonDocument doc(8192);
+      if (!deserializeJson(doc, http.getStream(), DeserializationOption::Filter(filter))) {
+        for (JsonObject e : doc["result"]["gcode_store"].as<JsonArray>()) {
+          if ((e["time"] | 0.0) < (double)since) continue;
+          if (strcmp(e["type"] | "", "response") != 0) continue;   // not commands someone typed
+          String msg = e["message"] | "";
+          msg.toLowerCase();
+          if (msg.startsWith("!!") || msg.indexOf("runout") >= 0) { found = true; break; }
+        }
+      }
+    }
+    http.end();
+    return found;
+  }
+
   // Runs in the poll task. Hands over a result only when Moonraker answered and
   // the JSON parsed, so a dead printer still turns into Error after 10 s.
   void fetchMoonraker() {
@@ -261,12 +322,17 @@ private:
     if (!http.begin(url)) return;
     if (!key.isEmpty()) http.addHeader("X-Api-Key", key);
     http.setTimeout(2000);
+    const char* hdrs[] = {"Date"};
+    http.collectHeaders(hdrs, 1);       // printer's clock, to line up console lines with the pause
     int code = http.GET();
+    bool ok = false;
+    PollResult r;
+    uint32_t printerNow = 0;
     if (code == 200) {
+      printerNow = parseHttpDate(http.header("Date"));
       DynamicJsonDocument doc(4096);
       if (!deserializeJson(doc, http.getStream())) {
         JsonObject s = doc["result"]["status"];
-        PollResult r;
         r.ps = (const char*)(s["print_stats"]["state"]|"standby");
         r.totalLayer = s["print_stats"]["info"]["total_layer"]|0;
         r.curLayer = s["print_stats"]["info"]["current_layer"]|0;
@@ -278,13 +344,32 @@ private:
         }
         r.heaters = heaterNames.size();
         updateHeaterList(s["heaters"]["available_heaters"]);
-        xSemaphoreTake(pollLock, portMAX_DELAY);
-        pollResult = r;
-        pollReady = true;
-        xSemaphoreGive(pollLock);
+        ok = true;
       }
     }
     http.end();
+    if (!ok) return;
+
+    // Issue pause: keep reading the console while paused until a problem line shows up.
+    if (r.ps == "paused") {
+      if (!taskPaused) {
+        taskPaused = true;
+        issueFound = false;
+        // Already paused at boot: we don't know when it began, so check all 30 lines.
+        pauseSince = (taskHadAnswer && printerNow) ? printerNow - 15 : 0;
+      }
+      if (!issueFound) issueFound = consoleShowsIssue(ip, port, key, pauseSince);
+    } else {
+      taskPaused = false;
+      issueFound = false;
+    }
+    taskHadAnswer = true;
+    r.pauseIssue = issueFound;
+
+    xSemaphoreTake(pollLock, portMAX_DELAY);
+    pollResult = r;
+    pollReady = true;
+    xSemaphoreGive(pollLock);
   }
 
   // Runs in loop(): takes the newest poll result (if any) and runs the state machine.
@@ -306,6 +391,7 @@ private:
     progress = samePrint ? max(progress, r.progress) : r.progress;
     heating = r.heating;
     heaterCount = r.heaters;
+    pauseIssue = r.pauseIssue;
     lastPrinterState = ps;
 
     PrintState ns = state;
@@ -406,6 +492,7 @@ public:
     JsonArray a=user.createNestedArray(FPSTR(_name));
     const char* states[]={"Off","Idle","Heating","Printing","Paused","Error","Complete"};
     String info=states[state];
+    if(state==PS_PAUSED&&pauseIssue) info+=" (issue)";
     if(state==PS_PRINTING||state==PS_PAUSED) info+=" "+String(curLayer)+"/"+String(totalLayer)+" ("+String((int)(getLayerProgress()*100))+"%)";
     info+=" ["+lastPrinterState+"] "+String(heaterCount)+" heaters";
     a.add(info);

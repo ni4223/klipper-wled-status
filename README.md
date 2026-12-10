@@ -87,8 +87,12 @@ Without them the bar stays on Heating for the whole print.
 | Heating | Orange candle flicker on the whole strip: at print start until layer 1, and during a manual preheat |
 | Printing | Bottom = white LED. Sides = green fill by print %, from the corners to the tips; the edge LED fades in, so the bar grows smoothly. Unfilled = dim green |
 | Paused | Bottom = white LED. Done part = green, the rest = full blue. The % stays where it was when you paused |
+| Paused by a problem | Same, but the rest is **red**: the printer paused itself (clog, filament runout, error) |
 | Error | Red breathing on the whole strip (Klipper error, or no Moonraker answer for 10 s) |
 | Complete | Green blink 3 s, then a 60 s rainbow, then Idle |
+
+Paused vs. paused by a problem: Klipper doesn't report why it paused, so the bar reads the printer's console
+when a pause starts. An error line (`!! ...`) or a runout message means a problem.
 
 Heating watches every heater Klipper reports (bed, every nozzle, chamber), found automatically.
 `/json/info` shows how many it found, e.g. `6 heaters`.
