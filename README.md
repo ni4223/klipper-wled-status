@@ -3,6 +3,8 @@
 A U-shaped LED strip around a Klipper printer that shows what the printer is doing.
 It reads Moonraker every 1.2 s.
 
+![The status bar on a FlashForge Creator 5](images/creator5-bar.jpg)
+
 **Status: beta.** Tested on an ESP32-S2 mini with a 60-LED SK6812 RGBW strip on a FlashForge
 Creator 5 (Klipper/Kalico, 4 nozzles + chamber heater), WLED commit `30abc01` (17.0.0-dev).
 Print-complete and cancel are still being tested.
@@ -90,6 +92,19 @@ Without them the bar stays on Heating for the whole print.
 | Paused by a problem | Same, but the rest is **red**: the printer paused itself (clog, filament runout, error) |
 | Error | Red breathing on the whole strip (Klipper error, or no Moonraker answer for 10 s) |
 | Complete | Green blink 3 s, then a 60 s rainbow, then Idle |
+
+<table>
+  <tr>
+    <td><img src="images/heating.jpg" alt="Heating" width="260"></td>
+    <td><img src="images/printing.jpg" alt="Printing" width="260"></td>
+    <td><img src="images/paused.jpg" alt="Paused" width="260"></td>
+  </tr>
+  <tr>
+    <td align="center">Heating</td>
+    <td align="center">Printing</td>
+    <td align="center">Paused</td>
+  </tr>
+</table>
 
 Paused vs. paused by a problem: Klipper doesn't report why it paused, so the bar reads the printer's console
 when a pause starts. An error line (`!! ...`) or a runout message means a problem.
