@@ -87,7 +87,7 @@ Without them the bar stays on Heating for the whole print.
 | Off | Dark (after `idleTimeoutMin` of idle) |
 | Idle | White-LED breathing (one breath every 8 s) with a faint color hint that drifts through the rainbow every 3 min, at `idleLevel` brightness |
 | Heating | Orange candle flicker on the whole strip: at print start until layer 1, and during a manual preheat |
-| Printing | Bottom = white LED. Sides = green fill by print %, from the corners to the tips; the edge LED fades in, so the bar grows smoothly. Unfilled = dim green |
+| Printing | Bottom = white LED. Sides = green fill by print % (position in the G-code file), from the corners to the tips; the edge LED fades in, so the bar grows smoothly. Unfilled = dim green |
 | Paused | Bottom = white LED. Done part = green, the rest = full blue. The % stays where it was when you paused |
 | Paused by a problem | Same, but the rest is **red**: the printer paused itself (clog, filament runout, error) |
 | Error | Red breathing on the whole strip (Klipper error, or no Moonraker answer for 10 s) |

@@ -88,7 +88,9 @@ private:
   }
 
   float getLayerProgress() {
-    // Green fill = Moonraker display_status.progress (the % on the printer screen).
+    // Green fill = position in the G-code file (virtual_sdcard.progress), the same % the
+    // OpenCreator touchscreen shows. Not display_status: that is the slicer's M73 time
+    // estimate, which can jump at the start (seen: 0% -> 55% within the first layers).
     // Layers still decide when printing starts (see applyPoll).
     return progress;
   }
@@ -316,9 +318,9 @@ private:
     if (ip.isEmpty()) return;
 
     HTTPClient http;
-    // print_stats + display_status, Klipper's heater list, and temperature + target of
+    // print_stats + file progress, Klipper's heater list, and temperature + target of
     // every heater from the last list (bed, every nozzle, chamber, ...).
-    String url = "http://"+ip+":"+String(port)+"/printer/objects/query?print_stats&display_status&heaters=available_heaters"+heaterArgs;
+    String url = "http://"+ip+":"+String(port)+"/printer/objects/query?print_stats&virtual_sdcard=progress&heaters=available_heaters"+heaterArgs;
     if (!http.begin(url)) return;
     if (!key.isEmpty()) http.addHeader("X-Api-Key", key);
     http.setTimeout(2000);
@@ -336,7 +338,7 @@ private:
         r.ps = (const char*)(s["print_stats"]["state"]|"standby");
         r.totalLayer = s["print_stats"]["info"]["total_layer"]|0;
         r.curLayer = s["print_stats"]["info"]["current_layer"]|0;
-        r.progress = s["display_status"]["progress"]|0.0f;
+        r.progress = s["virtual_sdcard"]["progress"]|0.0f;
         // Heating = any heater more than 2 C below its target
         for (const String& h : heaterNames) {
           JsonObject o = s[h];
@@ -384,11 +386,7 @@ private:
     const String& ps = r.ps;
     totalLayer = r.totalLayer;
     curLayer = r.curLayer;
-    // Within one print the % only goes up. While paused (and for a few seconds after
-    // resume) Klipper drops the slicer's M73 % and falls back to the file position,
-    // which is lower (seen: 16% -> 5.8%), so a lower value there is ignored.
-    bool samePrint = (ps=="printing" || ps=="paused") && (state==PS_PRINTING || state==PS_PAUSED);
-    progress = samePrint ? max(progress, r.progress) : r.progress;
+    progress = r.progress;
     heating = r.heating;
     heaterCount = r.heaters;
     pauseIssue = r.pauseIssue;
